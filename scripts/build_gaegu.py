@@ -4,7 +4,6 @@ from fontTools.ttLib import TTFont
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.pens.recordingPen import DecomposingRecordingPen
-from fontTools.pens.reverseContourPen import ReverseContourPen
 from fontTools.pens.boundsPen import BoundsPen
 
 g = TTFont('gaegu-latin.woff2')
@@ -89,12 +88,17 @@ for name, args in dotless_ops:
 gl_i_sin = pen.glyph()
 print(f'i sinadura: contorno eliminado #{i_punta}, contornos restantes {len(conts) - 1}')
 
-# --- ¿ y ¡: voltear verticalmente ? y ! (invirtiendo winding con ReverseContourPen)
-def voltear(nombre):
+# --- ¿ y ¡: rotar 180° ? y ! alrededor del centro de su bounding box.
+#     El volteo vertical simple (solo eje Y) NO basta: deja el gancho de ? y
+#     la inclinación de ! apuntando al mismo lado, espejando el signo. La
+#     rotación 180° es la forma canónica de invertirlos; su determinante
+#     (+1) preserva el winding de los contornos, así que no hace falta
+#     ReverseContourPen.
+def rotar180(nombre):
     gl = gb[nombre]
-    lo, hi = yspan(g, nombre)
+    xlo, ylo, xhi, yhi = bbox(gb, gl)
     pen = TTGlyphPen(glyphSet=gb)
-    tp = TransformPen(ReverseContourPen(pen), (1, 0, 0, -1, 0, lo + hi))
+    tp = TransformPen(pen, (-1, 0, 0, -1, xlo + xhi, ylo + yhi))
     gl.draw(tp, gb)
     return pen.glyph()
 
@@ -105,8 +109,8 @@ def agregar(nombre, gl, av):
     g['hmtx'].metrics[nombre] = (av, bnd[0] if bnd else 0)
     nuevos.append(nombre)
 
-agregar('questiondown', voltear(cname(g, 0x3f)), avance(g, cname(g, 0x3f)))
-agregar('exclamdown', voltear(cname(g, 0x21)), avance(g, cname(g, 0x21)))
+agregar('questiondown', rotar180(cname(g, 0x3f)), avance(g, cname(g, 0x3f)))
+agregar('exclamdown', rotar180(cname(g, 0x21)), avance(g, cname(g, 0x21)))
 
 def agregar_acento(nombre, gl_base, av_base, mark, s, gap):
     pen = TTGlyphPen(glyphSet=gb)
@@ -172,6 +176,42 @@ for nombre in nuevos:
     bnd = bbox(gb, gl)
     assert bnd is not None, f'{nombre} sin contornos'
 print(f'los {len(nuevos)} glifos nuevos tienen contornos válidos ✓')
+
+# --- verificación de orientación: ¿ y ¡ deben ser ? y ! rotados 180°.
+#     Un volteo vertical simple no basta: deja el gancho apuntando al mismo
+#     lado y el signo queda espejado ("al revés"). Se mide la IoU del glifo
+#     invertido contra la rotación 180° de su base como referencia.
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    import numpy as np
+
+    def _recorte(img):
+        a = np.array(img.convert("L")) < 128
+        ys, xs = np.where(a)
+        return img.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+
+    def _iou(a, b):
+        ca, cb = _recorte(a), _recorte(b)
+        cb = cb.resize(ca.size)
+        ma = np.array(ca.convert("L")) < 128
+        mb = np.array(cb.convert("L")) < 128
+        return (ma & mb).sum() / (ma | mb).sum()
+
+    def _dibuja(ch, tam=200):
+        f = ImageFont.truetype("gaegu-tildas.ttf", tam)
+        img = Image.new("L", (600, 700), 255)
+        ImageDraw.Draw(img).text((50, 50), ch, font=f, fill=0)
+        return img
+
+    for invertida, base in [("\u00bf", "\u003f"), ("\u00a1", "\u0021")]:
+        rot = ImageOps.flip(ImageOps.mirror(_dibuja(base)))
+        iou = _iou(_dibuja(invertida), rot)
+        assert iou >= 0.9, (
+            f"{invertida} no es {base} rotado 180° (IoU={iou:.3f}): signo espejado"
+        )
+    print("orientación: ¿ y ¡ son la rotación 180° de ? y ! ✓")
+except ImportError:
+    print("PIL/numpy no disponibles: sin verificación de orientación")
 
 try:
     from PIL import Image, ImageDraw, ImageFont
